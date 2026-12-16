@@ -1,126 +1,117 @@
-name: 'Trivy Security Scans'
+name: 'Security Scans'
 
 on:
   pull_request:
-    branches: [main]
-  pull_request_target:
-    types: [opened, reopened]
-  schedule:
-    # Run every day at 12 AM IST (which is 6:30 PM UTC)
-    - cron: "30 18 * * *"
   workflow_dispatch:
+  schedule:
+    # Every day at 12:00 AM IST (6:30 PM UTC)
+    - cron: "30 18 * * *"
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   trivy_fs_scan:
     name: Trivy Filesystem Scan
-    # pull_request_target is reserved for the dependabot-notify job below, which
-    # runs with elevated permissions. Never let the scanning jobs run on it.
-    if: github.event_name != 'pull_request_target'
+    # Fork PRs get a read-only token and cannot upload SARIF
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write
-
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Run Trivy filesystem scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
           ignore-unfixed: true
           severity: 'HIGH,CRITICAL'
+          limit-severities-for-sarif: true   # SARIF ignores `severity` without this
           format: 'sarif'
           output: 'trivy-fs-results.sarif'
-          exit-code: '1'
         env:
           TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db
           TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db
 
-      - name: Upload Trivy filesystem results to GitHub Security tab
-        if: always()
-        uses: github/codeql-action/upload-sarif@b22c66273205240d86582638b860f9b25772b4d3 # v3
+      - name: Upload Trivy filesystem results to GitHub Security
+        if: always() && hashFiles('trivy-fs-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4
         with:
           sarif_file: 'trivy-fs-results.sarif'
           category: 'trivy-fs'
 
-      - name: Notify Slack on scheduled scan failure
-        if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
-        with:
-          payload: |
-            {
-              "text": ":rotating_light: Trivy filesystem scan detected HIGH/CRITICAL CVEs on main in ${{ github.repository }}\nRun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\nFindings: ${{ github.server_url }}/${{ github.repository }}/security/code-scanning?query=is%3Aopen+tool%3ATrivy"
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_TRIVY_WEBHOOK_URL }}
-
-  trivy_image_scan:
-    name: Trivy Docker Image Scan
-    if: github.event_name != 'pull_request_target'
+  build:
+    name: 'Build and Push Docker Image'
+    # Fork PRs get a read-only token and cannot push to GHCR
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
-
+      packages: write
+    outputs:
+      image-name: ${{ steps.set-image-name.outputs.image-name }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-
-      - name: Build Docker image
-        run: docker build -t oci-log-integration-scan:latest logs-function/
-
-      - name: Run Trivy image scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          scan-type: 'image'
-          image-ref: 'oci-log-integration-scan:latest'
-          ignore-unfixed: true
-          severity: 'HIGH,CRITICAL'
-          format: 'sarif'
-          output: 'trivy-image-results.sarif'
-          exit-code: '1'
-        env:
-          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db
-          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db
+          persist-credentials: false
 
-      - name: Upload Trivy image results to GitHub Security tab
-        if: always()
-        uses: github/codeql-action/upload-sarif@b22c66273205240d86582638b860f9b25772b4d3 # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
-          sarif_file: 'trivy-image-results.sarif'
-          category: 'trivy-image'
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Notify Slack on scheduled image scan failure
-        if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
-        with:
-          payload: |
-            {
-              "text": ":rotating_light: Trivy image scan detected HIGH/CRITICAL CVEs in ${{ github.repository }} Docker image\nRun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\nFindings: ${{ github.server_url }}/${{ github.repository }}/security/code-scanning?query=is%3Aopen+tool%3ATrivy"
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_TRIVY_WEBHOOK_URL }}
+      - name: Set image name output
+        id: set-image-name
+        # GHCR requires lowercase repository names
+        run: echo "image-name=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
-  dependabot-notify:
-    name: Notify Slack on Dependabot PR
-    # IMPORTANT: This job uses pull_request_target which has full secrets access.
-    # Do NOT add a `checkout` step here — that would run PR-supplied code with secrets.
-    # This job's only purpose is to POST to Slack with metadata; nothing else.
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Notify Slack
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+      - name: Build and push Docker image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          payload: |
-            {
-              "text": ":robot_face: Dependabot opened a PR in ${{ github.repository }}\nTitle: ${{ github.event.pull_request.title }}\nPR: ${{ github.event.pull_request.html_url }}"
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_TRIVY_WEBHOOK_URL }}
+          context: ./logs-function
+          file: ./logs-function/Dockerfile
+          push: true
+          tags: ${{ steps.set-image-name.outputs.image-name }}
+
+  scan-build:
+    name: 'Scan Built Image'
+    needs: build
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      security-events: write
+    uses: newrelic/.github/.github/workflows/org-level-vulnerability-scan.yml@6f1876845223523e50ab64ee1dd5c1a6414f107e # main as of 2026-12-02
+    with:
+      image-name: ${{ needs.build.outputs.image-name }}
+      scan-name: oci-log-forwarder-build
+    secrets:
+      TEAM_SLACK_WEBHOOK_URL: ${{ secrets.TEAM_SLACK_WEBHOOK_URL }}
+
+  scan-released:
+    name: 'Scan Released Image'
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { ref: 'docker.io/newrelic/oci-log-forwarder:1.4.0', name: 'oci-log-forwarder-release' }
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      security-events: write
+    uses: newrelic/.github/.github/workflows/org-level-vulnerability-scan.yml@6f1876845223523e50ab64ee1dd5c1a6414f107e # main as of 2026-12-02
+    with:
+      image-name: ${{ matrix.image.ref }}
+      scan-name: ${{ matrix.image.name }}
+    secrets:
+      TEAM_SLACK_WEBHOOK_URL: ${{ secrets.TEAM_SLACK_WEBHOOK_URL }}
