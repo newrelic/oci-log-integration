@@ -29,6 +29,23 @@ This means **the machine running `apply` needs outbound network access to Docker
 
 **Versioning:** the `function_image` variable defaults to the `:latest` tag. Re-applying the stack checks what image that tag currently points to and copies the new one if it's changed, so you'll pick up new releases automatically on your next `apply` without any action. Each release is also published under its version number, taken from [`logs-function/VERSION`](logs-function/VERSION) (starting at `1.3.0`). To control exactly when you upgrade instead, pin `function_image` to a specific version tag (e.g. `docker.io/newrelic/oci-log-forwarder:1.3.0`) — the stack will then only ever copy that pinned version, and upgrading becomes a deliberate change to that variable followed by `apply`.
 
+### Image signature
+
+New Relic signs every function image it publishes. Before copying an image, the stack checks its signature against New Relic's public signing keys and stops without changing anything if the image isn't signed by New Relic. The stack reads the keys from `publickeys.newrelic.com`, so the Resource Manager job needs HTTPS access to that host as well as to the image's registry.
+
+If you host a copy of New Relic's image in your own registry, copy its signature with it: the signature is the `sha256-<digest>.sig` tag next to the image, and tools such as `crane copy` or `cosign copy` copy both.
+
+The check can't be turned off from the stack form. For an image you built yourself, set the stack variable `verify_function_image_signature` to `false` with the OCI CLI. `oci resource-manager stack update --variables` replaces all of the stack's variables, so pass the current ones too:
+
+```bash
+oci resource-manager stack get --stack-id <stack_ocid> --query 'data.variables' > variables.json
+# add "verify_function_image_signature": "false" to variables.json, then:
+oci resource-manager stack update --stack-id <stack_ocid> --variables file://variables.json
+```
+
+* **A plan fails with `could not read New Relic's image signing keys`:** the Resource Manager job couldn't download the keys from `publickeys.newrelic.com`. Allow HTTPS to that host from the job's network, then run the job again.
+* **A plan fails with `is not signed by New Relic`:** the image in **Function image** has no valid New Relic signature in the registry it comes from. Use the default image or a New Relic tag on Docker Hub, copy the signature along with a re-hosted image, or set `verify_function_image_signature` to `false` for an image you built yourself.
+
 ### Releases and compatibility
 
 The function and the Resource Manager (ORM) template are versioned and released independently.

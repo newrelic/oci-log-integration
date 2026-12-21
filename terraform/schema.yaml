@@ -4,7 +4,7 @@ description: >
   Forward logs from OCI Log Groups to New Relic using OCI Functions
   and Service Connector Hub
 schemaVersion: 1.1.0
-version: "1.3.1"
+version: "1.4.0"
 locale: "en"
 variableGroups:
   - title: "New Relic Environment Configuration"
@@ -33,6 +33,7 @@ variableGroups:
     visible: false
     variables:
       - ${current_user_ocid}
+      - ${verify_function_image_signature}
 
 variables:
   tenancy_ocid:
@@ -121,6 +122,14 @@ variables:
     title: Container Registry auth token
     description: Optional. Existing auth token used to push the image. Leave empty to have the stack create one for the user running it (OCI allows at most two per user).
     required: false
+
+  verify_function_image_signature:
+    type: boolean
+    title: Verify function image signature
+    description: Deploy the function image only if it carries a New Relic signature. Not shown on the form; set it to false through the Resource Manager API only for an image you built yourself.
+    default: true
+    required: false
+    visible: false
 
   current_user_ocid:
     type: string
