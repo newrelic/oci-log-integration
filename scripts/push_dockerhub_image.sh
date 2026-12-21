@@ -62,10 +62,12 @@ if [ ${inspect_status} -eq 0 ]; then
     fi
     echo "Tag ${function_build_version} already exists on Docker Hub; skipping push and reusing the published image."
     docker pull "${remote_image}:${function_build_version}" || { echo "Error: Failed to pull existing ${function_build_version}."; exit 1; }
+    built=false
 elif echo "${inspect_output}" | grep -qiE "no such manifest|manifest unknown"; then
     docker tag "${image_name}:${image_tag}" "${remote_image}:${function_build_version}" || { echo "Error: Docker image tagging failed."; exit 1; }
     docker push "${remote_image}:${function_build_version}" || { echo "Error: Docker image push failed."; exit 1; }
     echo "Successfully pushed ${function_build_version}."
+    built=true
 else
     # Could not tell whether the tag exists (auth, network, ...): never risk overwriting it.
     echo "Error: could not check whether ${function_build_version} exists on Docker Hub: ${inspect_output}"
@@ -75,6 +77,7 @@ fi
 # latest is pushed last, from the published version image, so it only moves once the
 # versioned image is in place and always matches it. PUSH_LATEST=false keeps a re-run
 # of an older release from moving latest backwards.
+# The release workflow passes PUSH_LATEST=false and moves latest itself once the image is signed.
 if [ "${PUSH_LATEST:-true}" = "true" ]; then
     echo "4. Pushing latest tag..."
     docker tag "${remote_image}:${function_build_version}" "${remote_image}:latest" || { echo "Error: Docker image tagging failed."; exit 1; }
@@ -97,6 +100,10 @@ digest_ref="docker.io/${dockerhub_repository}${digest_only}"
 echo "Pushed digest: ${digest_ref}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "image_digest_ref=${digest_ref}" >> "${GITHUB_OUTPUT}"
+    # The signing service wants the tag as well as the digest.
+    echo "image_tagged_digest_ref=docker.io/${dockerhub_repository}:${function_build_version}${digest_only}" >> "${GITHUB_OUTPUT}"
+    # false when the version tag already existed and was reused, so was not just built.
+    echo "built=${built}" >> "${GITHUB_OUTPUT}"
 fi
 
 echo "--- Docker Hub Publish Completed Successfully ---"

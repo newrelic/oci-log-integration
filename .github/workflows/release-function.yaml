@@ -201,8 +201,52 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_REPOSITORY: newrelic/oci-log-forwarder
           FUNCTION_BUILD_VERSION: ${{ env.FUNCTION_BUILD_VERSION }}
-          PUSH_LATEST: ${{ env.PUSH_LATEST }}
+          # latest is moved below, once the image is signed.
+          PUSH_LATEST: "false"
           REQUIRE_NEW_VERSION: ${{ env.REQUIRE_NEW_VERSION }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          # v2 reads the sha256-<digest>.sig signatures oci-signer writes.
+          cosign-release: v2.6.5
+
+      # A fresh build is always signed. A reused version tag is signed only if it has no valid
+      # signature yet (an image published before signing existed).
+      - name: Sign function image
+        env:
+          REF: ${{ steps.push_dockerhub.outputs.image_tagged_digest_ref }}
+          BUILT: ${{ steps.push_dockerhub.outputs.built }}
+          SIGNING_JWKS_URL: ${{ vars.FUNCTION_IMAGE_SIGNING_JWKS_URL }}
+          OCI_SIGNER_CLIENT: ${{ vars.OCI_SIGNER_CLIENT }}
+          NR_CLIENT_ID: ${{ secrets.NR_SYSTEM_IDENTITY_CLIENT_ID }}
+          NR_PRIVATE_KEY_B64: ${{ secrets.NR_SYSTEM_IDENTITY_PRIVATE_KEY }}
+        run: |
+          if [ "$BUILT" = "true" ] || ! scripts/verify_function_image.sh "$REF"; then
+            scripts/sign_function_image.sh "$REF"
+          fi
+
+      - name: Verify function image signature
+        env:
+          REF: ${{ steps.push_dockerhub.outputs.image_tagged_digest_ref }}
+          SIGNING_JWKS_URL: ${{ vars.FUNCTION_IMAGE_SIGNING_JWKS_URL }}
+        run: scripts/verify_function_image.sh "$REF"
+
+      # --prefer-index=false keeps latest on the version tag's digest instead of wrapping it
+      # in a new index.
+      - name: Point latest at the signed image
+        if: env.PUSH_LATEST == 'true'
+        env:
+          DIGEST_REF: ${{ steps.push_dockerhub.outputs.image_digest_ref }}
+        run: |
+          image="${DIGEST_REF%@*}"
+          digest="${DIGEST_REF#*@}"
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$DIGEST_REF"
+          actual=$(docker buildx imagetools inspect "$image:latest" --format '{{.Manifest.Digest}}')
+          if [ "$actual" != "$digest" ]; then
+            echo "Error: $image:latest resolved to $actual, expected $digest."
+            exit 1
+          fi
 
       # Keeps the Docker Hub repository's "Overview" page in sync with this repo's
       # README -- without this, the Docker Hub page is blank for anyone pulling the
