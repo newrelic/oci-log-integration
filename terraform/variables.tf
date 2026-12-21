@@ -67,6 +67,12 @@ variable "function_image" {
   description = "Public image for the log-forwarder function. The stack copies it into a private Container Registry repository in your tenancy and runs the function from there. The default is pinned to the digest published with this release (not a floating tag) -- upgrading to a newer release of this module is what picks up a new image, not re-applying the same one."
 }
 
+variable "verify_function_image_signature" {
+  type        = bool
+  default     = true
+  description = "Refuse to deploy a function image that does not carry a New Relic signature. Turn off only for an image you built yourself; for a copy of New Relic's image hosted elsewhere, copy its sha256-<digest>.sig tag with it instead."
+}
+
 variable "current_user_ocid" {
   type        = string
   default     = ""
